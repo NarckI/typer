@@ -636,9 +636,9 @@ class App:
             if ch == 27 or ch in (10, 13, curses.KEY_ENTER, ord("q"), 11, 12):
                 self.view = None
             elif self.view == "scores" and ch == curses.KEY_LEFT:
-                self.tab = (self.tab - 1) % 4
+                self.tab = (self.tab - 1) % 5
             elif self.view == "scores" and ch == curses.KEY_RIGHT:
-                self.tab = (self.tab + 1) % 4
+                self.tab = (self.tab + 1) % 5
             return True
         if ch == 27:
             return False
@@ -924,7 +924,7 @@ class App:
 
     def draw_scores(self, rows, cols):
         A = self.A
-        tabs = ("Recent Scores", "My Scores", "Hall of Fame", "Statistics")
+        tabs = ("Recent Scores", "My Scores", "Hall of Fame", "Statistics", "Graphs")
         segs = []
         for i, t in enumerate(tabs):
             if segs:
@@ -950,6 +950,8 @@ class App:
                 y += 1
         elif self.tab == 3:
             self.draw_statistics(y, bx, bw, limit)
+        elif self.tab == 4:
+            self.draw_graphs(y, bx, bw, limit)
         else:
             t = self.data["totals"]
             rec = ss[-10:]
@@ -1034,6 +1036,70 @@ class App:
         top = max(x["wpm"] for x in w) or 1
         bars = "".join(" .:-=+*#%@"[min(9, int(x["wpm"] / top * 9))] for x in w)
         self.put(limit - 1, bx, bars, A["ok"])
+
+    def bar_chart(self, y, bx, bw, vals, h, fmt, title, lo=None, hi=None):
+        """vertical bar chart, h rows tall; returns next free y"""
+        A = self.A
+        top = max(vals) if hi is None else hi
+        bot = min(vals) if lo is None else lo
+        if top <= bot:
+            top = bot + 1
+        self.put(y, bx, title, A["dim"])
+        y += 1
+        lw = max(len(fmt(top)), len(fmt(bot))) + 1
+        n = max(1, min(len(vals), bw - lw - 1))
+        vals = vals[-n:]
+        steps = " \u2581\u2582\u2583\u2584\u2585\u2586\u2587\u2588"
+        for r in range(h):
+            lvl = h - r
+            if r == 0:
+                self.put(y + r, bx, fmt(top).rjust(lw - 1), A["dim"])
+            elif r == h - 1:
+                self.put(y + r, bx, fmt(bot).rjust(lw - 1), A["dim"])
+            line = ""
+            for v in vals:
+                f = (v - bot) / (top - bot) * h
+                f = max(f, 0.15) if v >= bot else 0
+                c = min(8, max(0, int(round((f - (lvl - 1)) * 8))))
+                line += steps[c]
+            self.put(y + r, bx + lw, line, A["ok"])
+        self.put(y + h, bx + lw, "oldest" + " " * max(1, n - 11) + "latest", A["dim"])
+        return y + h + 2
+
+    def draw_graphs(self, y, bx, bw, limit):
+        A = self.A
+        ss = self.data["sessions"]
+        if len(ss) < 2:
+            self.center(y + 1, "need at least 2 races for graphs", A["dim"])
+            return
+        avail = limit - y
+        modes = {}
+        for x in ss:
+            modes.setdefault(x.get("mode", "?"), []).append(x["wpm"])
+        mrows = min(len(modes), 5)
+        h1 = max(3, min(8, (avail - 6 - mrows) // 2 + 2))
+        h2 = max(2, min(4, avail - h1 - 6 - mrows - 1))
+        y = self.bar_chart(y, bx, bw, [x["wpm"] for x in ss], h1,
+                           lambda v: f"{v:.0f}", "WPM per race",
+                           lo=max(0, int(min(x["wpm"] for x in ss) * 0.8)))
+        if y + h2 + 2 < limit:
+            y = self.bar_chart(y, bx, bw, [x.get("accuracy", 0) for x in ss], h2,
+                               lambda v: f"{v:.0f}%", "Accuracy per race", lo=min(
+                                   [x.get("accuracy", 0) for x in ss] + [90]), hi=100)
+        if y + 1 < limit:
+            self.put(y, bx, "Average WPM by mode", A["dim"])
+            y += 1
+            best = max(sum(v) / len(v) for v in modes.values()) or 1
+            bw2 = max(4, bw - 24)
+            for m, v in sorted(modes.items(), key=lambda kv: -sum(kv[1]) / len(kv[1]))[:mrows]:
+                if y >= limit:
+                    break
+                avg = sum(v) / len(v)
+                bar = "\u2588" * max(1, int(avg / best * bw2))
+                self.put(y, bx, m[:7].ljust(8), A["dim"])
+                self.put(y, bx + 8, bar, A["ok"])
+                self.put(y, bx + 9 + bw2, f"{avg:.0f} ({len(v)})", A["bold"])
+                y += 1
 
     def draw_help(self, rows, cols):
         A = self.A
