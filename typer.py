@@ -337,6 +337,8 @@ def load_data():
     t = data["totals"]
     t["races"] = max(int(t.get("races", 0) or 0), len(data["sessions"]))
     t["secs"] = float(t.get("secs", 0) or 0)
+    t["keys"] = int(t.get("keys", 0) or 0)
+    t["errors"] = int(t.get("errors", 0) or 0)
     return data
 
 
@@ -585,6 +587,8 @@ class App:
         t = self.data["totals"]
         t["races"] += 1
         t["secs"] += secs
+        t["keys"] += self.total
+        t["errors"] += self.wrong
         if is_best:
             self.data["bests"][key] = {"wpm": round(wpm, 1), "accuracy": round(acc, 1),
                                        "date": time.strftime("%Y-%m-%d")}
@@ -632,9 +636,9 @@ class App:
             if ch == 27 or ch in (10, 13, curses.KEY_ENTER, ord("q"), 11, 12):
                 self.view = None
             elif self.view == "scores" and ch == curses.KEY_LEFT:
-                self.tab = (self.tab - 1) % 3
+                self.tab = (self.tab - 1) % 4
             elif self.view == "scores" and ch == curses.KEY_RIGHT:
-                self.tab = (self.tab + 1) % 3
+                self.tab = (self.tab + 1) % 4
             return True
         if ch == 27:
             return False
@@ -920,7 +924,7 @@ class App:
 
     def draw_scores(self, rows, cols):
         A = self.A
-        tabs = ("Recent Scores", "My Scores", "Hall of Fame")
+        tabs = ("Recent Scores", "My Scores", "Hall of Fame", "Statistics")
         segs = []
         for i, t in enumerate(tabs):
             if segs:
@@ -944,6 +948,8 @@ class App:
                 t = ago(s)
                 self.put(y, bx + bw - len(t), t, A["dim"])
                 y += 1
+        elif self.tab == 3:
+            self.draw_statistics(y, bx, bw, limit)
         else:
             t = self.data["totals"]
             rec = ss[-10:]
@@ -970,6 +976,64 @@ class App:
                 self.put(y, bx + bw - len(val), val, A["bold"])
                 y += 1
         self.center(rows - 2, "left/right tab    esc close", A["dim"])
+
+    def stats_rows(self):
+        ss, t = self.data["sessions"], self.data["totals"]
+        n = len(ss)
+        wpms = [x["wpm"] for x in ss]
+        accs = [x.get("accuracy", 0) for x in ss]
+        today = time.strftime("%Y-%m-%d")
+        tod = [x for x in ss if str(x.get("date", "")).startswith(today)]
+        keys, errs = t["keys"], t["errors"]
+        mean = sum(wpms) / n if n else 0
+        sd = (sum((w - mean) ** 2 for w in wpms) / n) ** 0.5 if n else 0
+        half = n // 2
+        trend = "-"
+        if n >= 6:
+            d = sum(wpms[half:]) / (n - half) - sum(wpms[:half]) / half
+            trend = f"{d:+.1f} wpm"
+        modes = {}
+        for x in ss:
+            modes[x.get("mode", "?")] = modes.get(x.get("mode", "?"), 0) + 1
+        fav = max(modes, key=modes.get) if modes else "-"
+        miss = {}
+        for x in ss:
+            for k in x.get("missed", []) or []:
+                miss[k] = miss.get(k, 0) + 1
+        worst = " ".join(repr(k)[1:-1] for k, _ in sorted(miss.items(), key=lambda kv: -kv[1])[:5]) or "-"
+        return [
+            ("Races", str(t["races"])),
+            ("Races today", str(len(tod))),
+            ("Time typed", f"{t['secs'] / 60:.1f} min"),
+            ("Keystrokes", f"{keys:,}" if keys else "-"),
+            ("Words typed", f"{keys // 5:,}" if keys else "-"),
+            ("Total errors", f"{errs:,}" if keys else "-"),
+            ("Lifetime accuracy", f"{100.0 * (keys - errs) / keys:.1f}%" if keys else "-"),
+            ("Average speed", f"{mean:.1f} wpm" if n else "-"),
+            ("Median speed", f"{sorted(wpms)[n // 2]:.1f} wpm" if n else "-"),
+            ("Best / worst", f"{max(wpms):.0f} / {min(wpms):.0f} wpm" if n else "-"),
+            ("Consistency (std dev)", f"{sd:.1f} wpm" if n else "-"),
+            ("Average accuracy", f"{sum(accs) / n:.1f}%" if n else "-"),
+            ("Trend (recent vs early)", trend),
+            ("Favorite mode", fav),
+            ("Most missed keys", worst),
+        ]
+
+    def draw_statistics(self, y, bx, bw, limit):
+        A = self.A
+        if not self.data["sessions"]:
+            self.center(y + 1, "no races yet", A["dim"])
+            return
+        for label, val in self.stats_rows():
+            if y >= limit - 2:
+                break
+            self.put(y, bx, label, A["dim"])
+            self.put(y, bx + bw - len(val), val, A["bold"])
+            y += 1
+        w = self.data["sessions"][-bw:]
+        top = max(x["wpm"] for x in w) or 1
+        bars = "".join(" .:-=+*#%@"[min(9, int(x["wpm"] / top * 9))] for x in w)
+        self.put(limit - 1, bx, bars, A["ok"])
 
     def draw_help(self, rows, cols):
         A = self.A
